@@ -141,8 +141,8 @@ class ItemDataReader extends ClipboardDataReader {
             res.then((_) => adapter.maybeClose());
           }
         } else {
-          // This should never happen - the URI was already retrieved once in
-          // ItemDataReader.forItem.
+          // The URI was retrieved once already, in ItemDataReader.forItem,
+          // but fileUriFromString decodes one with no local path to null.
           handleError(StateError('Could not retrieve URI'));
         }
       }, onError: (e) {

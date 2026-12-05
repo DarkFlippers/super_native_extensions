@@ -166,9 +166,12 @@ Future<Uri?> fileUriFromString(
     PlatformDataProvider dataProvider, PlatformFormat format) async {
   final uri = await fromSystemUtf8(dataProvider, format);
   if (uri is String) {
-    final res = Uri.tryParse(uri);
-    if (res != null && res.isScheme('file') && _hasFilePath(res)) {
-      return res;
+    var res = Uri.tryParse(uri);
+    if (res != null && res.isScheme('file')) {
+      // RFC 8089 reads "localhost" as this machine, but toFilePath takes only
+      // an empty host outside Windows.
+      if (res.host == 'localhost') res = res.replace(host: '');
+      if (_hasFilePath(res)) return res;
     }
   }
   return null;
@@ -176,15 +179,20 @@ Future<Uri?> fileUriFromString(
 
 /// Whether [uri] converts to a path on this platform.
 ///
-/// A file URI with a query or a fragment, or outside Windows one with a host,
-/// does not: `toFilePath` throws for it. Every reader of this format calls
-/// `toFilePath`, often inside a read callback, where a throw reaches neither
-/// the value callback nor the error one and the read never finishes.
+/// `toFilePath` throws for a file URI with a query, a fragment, an escaped
+/// slash, a percent-escape that is not UTF-8 or, outside Windows, a host. The
+/// readers of this format call it - getFile's synthesized-file path among
+/// them - inside a read callback, where a throw reaches neither the value
+/// callback nor the error one, and the read never finishes.
 bool _hasFilePath(Uri uri) {
   try {
     uri.toFilePath();
     return true;
   } on UnsupportedError {
+    return false;
+  } on Exception {
+    // dart:core's FormatException, for the bad escape. Not named: this file
+    // declares a FormatException of its own, which shadows it.
     return false;
   }
 }

@@ -59,7 +59,12 @@ public final class ClipDataHelper {
                 // answers the handle either. An OutOfMemoryError reading a
                 // large drop is the one seen (QUNLEASHED-48); what was
                 // allocated for the read is unreachable once it unwinds.
-                Log.w("ClipData", "getData failed", e);
+                try {
+                    Log.w("ClipData", "getData failed", e);
+                } catch (Throwable ignored) {
+                    // Out of memory again, most likely. Answering the handle
+                    // below matters more than the log line.
+                }
             }
             onData(handle, res);
         });
@@ -118,6 +123,15 @@ public final class ClipDataHelper {
     }
 
     CharSequence getHtml(ClipData.Item item, Context context) {
+        Uri uri = item.getUri();
+        if (item.getHtmlText() == null && item.getText() == null
+                && uri != null && isLocal(uri)) {
+            // A file's content asked for as HTML - a dropped .html file, say.
+            // coerceToHtmlText answers a failed read with "" or the escaped
+            // exception message, as coerceToText does, and the file was then
+            // saved as that. Read here as text is, so a failure is null.
+            return readText(uri, typeTextHtml, null, context);
+        }
         return item.coerceToHtmlText(context);
     }
 
@@ -163,12 +177,14 @@ public final class ClipDataHelper {
         try {
             FileInputStream stream = descriptor.createInputStream();
             // Sized up front when the provider says how big the content is,
-            // and handed back as it is when the content fills it, so the
-            // content is held once. Grown by doubling instead, the old array
-            // and one twice its size are held together, and toByteArray then
-            // copies the result: up to about three times the content at the
-            // peak. QUNLEASHED-48 died allocating 256 MiB. A file too large
-            // even so ends in the caller's catch, as a failed read.
+            // and handed back as it is when the content fills it, so the Java
+            // heap - whose limit is what QUNLEASHED-48 hit, allocating
+            // 256 MiB - holds the content once. Grown by doubling instead, the
+            // old array and one twice its size are held together, and
+            // toByteArray then copies the result: up to about three times the
+            // content at the peak. The native side copies the array once more
+            // on its way to Dart, outside that limit. A file too large even
+            // so ends in the caller's catch, as a failed read.
             long length = descriptor.getLength();
             ContentBuffer output = length > 0 && length <= Integer.MAX_VALUE - 8
                     ? new ContentBuffer((int) length)
@@ -210,64 +226,17 @@ public final class ClipDataHelper {
             // First see if the URI can be opened as a plain text stream
             // (of any sub-type).  If so, this is the best textual
             // representation for it.
-            final ContentResolver resolver = context.getContentResolver();
-            AssetFileDescriptor descr = null;
-            FileInputStream stream = null;
-            InputStreamReader reader = null;
-            try {
-                try {
-                    // Ask for a stream of the desired type.
-                    descr = resolver.openTypedAssetFileDescriptor(uri, "text/plain", null);
-                } catch (SecurityException e) {
-                    Log.w("ClipData", "Failure opening stream", e);
-                } catch (FileNotFoundException | RuntimeException e) {
-                    // Unable to open content URI as text...  not really an
-                    // error, just something to ignore.
-                    try {
-                        // Retry for other text types
-                        descr = resolver.openTypedAssetFileDescriptor(uri, "text/*", null);
-                    } catch (SecurityException e_) {
-                        Log.w("ClipData", "Failure opening stream", e);
-                    } catch (FileNotFoundException | RuntimeException ignored) {
-                    }
-                }
-                if (descr != null) {
-                    try {
-                        stream = descr.createInputStream();
-                        reader = new InputStreamReader(stream, StandardCharsets.UTF_8);
-
-                        // Got it...  copy the stream into a local string and return it.
-                        final StringBuilder builder = new StringBuilder(128);
-                        char[] buffer = new char[8192];
-                        int len;
-                        while ((len = reader.read(buffer)) > 0) {
-                            builder.append(buffer, 0, len);
-                        }
-                        return builder.toString();
-                    } catch (IOException e) {
-                        // A failed read, answered as one. This returned
-                        // e.toString(), as ClipData.Item.coerceToText does,
-                        // and a dropped text file was then saved holding the
-                        // exception's message in place of its content.
-                        Log.w("ClipData", "Failure loading text", e);
-                        return null;
-                    }
-                }
-            } finally {
-                closeQuietly(descr);
-                closeQuietly(stream);
-                closeQuietly(reader);
+            CharSequence read = readText(uri, typeTextPlain, "text/*", context);
+            if (read != null) {
+                return read;
             }
 
-            // If we couldn't open the URI as a stream, use the URI itself as a textual
+            // If we couldn't read the URI as a stream, use the URI itself as a textual
             // representation (but not for "content", "android.resource" or "file" schemes).
             // For those, null: their content could not be read. This returned "", as
             // ClipData.Item.coerceToText does, which made a dropped text file that could
             // not be opened indistinguishable from an empty one.
-            final String scheme = uri.getScheme();
-            if (SCHEME_CONTENT.equals(scheme)
-                    || SCHEME_ANDROID_RESOURCE.equals(scheme)
-                    || SCHEME_FILE.equals(scheme)) {
+            if (isLocal(uri)) {
                 return null;
             }
             return uri.toString();
@@ -275,6 +244,69 @@ public final class ClipDataHelper {
 
         // Shouldn't get here, but just in case...
         return "";
+    }
+
+    /**
+     * The content of uri as text, asked for as type and, when the provider
+     * will not serve that, as fallbackType. Null when it could not be opened
+     * or read: ClipData.Item's coercions answer those with "" or with the
+     * exception's message, and a dropped file was then saved holding that.
+     */
+    @Nullable
+    private static String readText(Uri uri, String type, @Nullable String fallbackType,
+            Context context) {
+        final ContentResolver resolver = context.getContentResolver();
+        AssetFileDescriptor descr = null;
+        FileInputStream stream = null;
+        InputStreamReader reader = null;
+        try {
+            try {
+                // Ask for a stream of the desired type.
+                descr = resolver.openTypedAssetFileDescriptor(uri, type, null);
+            } catch (SecurityException e) {
+                Log.w("ClipData", "Failure opening stream", e);
+            } catch (FileNotFoundException | RuntimeException e) {
+                // Unable to open content URI as this type... not really an
+                // error, just something to ignore.
+                if (fallbackType != null) {
+                    try {
+                        descr = resolver.openTypedAssetFileDescriptor(uri, fallbackType, null);
+                    } catch (SecurityException e_) {
+                        Log.w("ClipData", "Failure opening stream", e_);
+                    } catch (FileNotFoundException | RuntimeException ignored) {
+                    }
+                }
+            }
+            if (descr == null) {
+                return null;
+            }
+            stream = descr.createInputStream();
+            reader = new InputStreamReader(stream, StandardCharsets.UTF_8);
+
+            // Got it...  copy the stream into a local string and return it.
+            final StringBuilder builder = new StringBuilder(128);
+            char[] buffer = new char[8192];
+            int len;
+            while ((len = reader.read(buffer)) > 0) {
+                builder.append(buffer, 0, len);
+            }
+            return builder.toString();
+        } catch (IOException e) {
+            Log.w("ClipData", "Failure loading text", e);
+            return null;
+        } finally {
+            closeQuietly(descr);
+            closeQuietly(stream);
+            closeQuietly(reader);
+        }
+    }
+
+    /** A scheme whose URI names content on this device, not a link. */
+    private static boolean isLocal(Uri uri) {
+        final String scheme = uri.getScheme();
+        return SCHEME_CONTENT.equals(scheme)
+                || SCHEME_ANDROID_RESOURCE.equals(scheme)
+                || SCHEME_FILE.equals(scheme);
     }
 
     /** Hands back its own array, without the copy, when the content fills it exactly. */
