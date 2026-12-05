@@ -75,16 +75,26 @@ public final class ClipDataHelper {
     public Object _getData(ClipData data, int index, String type, Context context) {
         if (index < data.getItemCount()) {
             ClipData.Item item = data.getItemAt(index);
+            // Text the item carries is answered as it is. Text in the content
+            // its URI names - a dropped .txt or .html file - is read as bytes,
+            // as any other type is: the coercions answer a failed read with ""
+            // or the exception's message, which was then saved as the file,
+            // and they hold the content several times over while reading it.
             switch (type) {
                 case typeTextHtml:
-                    return getHtml(item, context);
+                    if (item.getHtmlText() != null || item.getText() != null) {
+                        return getHtml(item, context);
+                    }
+                    break;
                 case typeTextPlain:
-                    return getText(item, context);
+                    if (item.getText() != null) {
+                        return getText(item, context);
+                    }
+                    break;
                 case typeUriList:
                     return getUri(item, context);
-                default:
-                    return getData(item, type, context);
             }
+            return getData(item, type, context);
         } else {
             return null;
         }
@@ -123,15 +133,6 @@ public final class ClipDataHelper {
     }
 
     CharSequence getHtml(ClipData.Item item, Context context) {
-        Uri uri = item.getUri();
-        if (item.getHtmlText() == null && item.getText() == null
-                && uri != null && isLocal(uri)) {
-            // A file's content asked for as HTML - a dropped .html file, say.
-            // coerceToHtmlText answers a failed read with "" or the escaped
-            // exception message, as coerceToText does, and the file was then
-            // saved as that. Read here as text is, so a failure is null.
-            return readText(uri, typeTextHtml, null, context);
-        }
         return item.coerceToHtmlText(context);
     }
 
@@ -226,87 +227,65 @@ public final class ClipDataHelper {
             // First see if the URI can be opened as a plain text stream
             // (of any sub-type).  If so, this is the best textual
             // representation for it.
-            CharSequence read = readText(uri, typeTextPlain, "text/*", context);
-            if (read != null) {
-                return read;
+            final ContentResolver resolver = context.getContentResolver();
+            AssetFileDescriptor descr = null;
+            FileInputStream stream = null;
+            InputStreamReader reader = null;
+            try {
+                try {
+                    // Ask for a stream of the desired type.
+                    descr = resolver.openTypedAssetFileDescriptor(uri, "text/plain", null);
+                } catch (SecurityException e) {
+                    Log.w("ClipData", "Failure opening stream", e);
+                } catch (FileNotFoundException | RuntimeException e) {
+                    // Unable to open content URI as text...  not really an
+                    // error, just something to ignore.
+                    try {
+                        // Retry for other text types
+                        descr = resolver.openTypedAssetFileDescriptor(uri, "text/*", null);
+                    } catch (SecurityException e_) {
+                        Log.w("ClipData", "Failure opening stream", e);
+                    } catch (FileNotFoundException | RuntimeException ignored) {
+                    }
+                }
+                if (descr != null) {
+                    try {
+                        stream = descr.createInputStream();
+                        reader = new InputStreamReader(stream, StandardCharsets.UTF_8);
+
+                        // Got it...  copy the stream into a local string and return it.
+                        final StringBuilder builder = new StringBuilder(128);
+                        char[] buffer = new char[8192];
+                        int len;
+                        while ((len = reader.read(buffer)) > 0) {
+                            builder.append(buffer, 0, len);
+                        }
+                        return builder.toString();
+                    } catch (IOException e) {
+                        // Something bad has happened.
+                        Log.w("ClipData", "Failure loading text", e);
+                        return e.toString();
+                    }
+                }
+            } finally {
+                closeQuietly(descr);
+                closeQuietly(stream);
+                closeQuietly(reader);
             }
 
-            // If we couldn't read the URI as a stream, use the URI itself as a textual
+            // If we couldn't open the URI as a stream, use the URI itself as a textual
             // representation (but not for "content", "android.resource" or "file" schemes).
-            // For those, null: their content could not be read. This returned "", as
-            // ClipData.Item.coerceToText does, which made a dropped text file that could
-            // not be opened indistinguishable from an empty one.
-            if (isLocal(uri)) {
-                return null;
+            final String scheme = uri.getScheme();
+            if (SCHEME_CONTENT.equals(scheme)
+                    || SCHEME_ANDROID_RESOURCE.equals(scheme)
+                    || SCHEME_FILE.equals(scheme)) {
+                return "";
             }
             return uri.toString();
         }
 
         // Shouldn't get here, but just in case...
         return "";
-    }
-
-    /**
-     * The content of uri as text, asked for as type and, when the provider
-     * will not serve that, as fallbackType. Null when it could not be opened
-     * or read: ClipData.Item's coercions answer those with "" or with the
-     * exception's message, and a dropped file was then saved holding that.
-     */
-    @Nullable
-    private static String readText(Uri uri, String type, @Nullable String fallbackType,
-            Context context) {
-        final ContentResolver resolver = context.getContentResolver();
-        AssetFileDescriptor descr = null;
-        FileInputStream stream = null;
-        InputStreamReader reader = null;
-        try {
-            try {
-                // Ask for a stream of the desired type.
-                descr = resolver.openTypedAssetFileDescriptor(uri, type, null);
-            } catch (SecurityException e) {
-                Log.w("ClipData", "Failure opening stream", e);
-            } catch (FileNotFoundException | RuntimeException e) {
-                // Unable to open content URI as this type... not really an
-                // error, just something to ignore.
-                if (fallbackType != null) {
-                    try {
-                        descr = resolver.openTypedAssetFileDescriptor(uri, fallbackType, null);
-                    } catch (SecurityException e_) {
-                        Log.w("ClipData", "Failure opening stream", e_);
-                    } catch (FileNotFoundException | RuntimeException ignored) {
-                    }
-                }
-            }
-            if (descr == null) {
-                return null;
-            }
-            stream = descr.createInputStream();
-            reader = new InputStreamReader(stream, StandardCharsets.UTF_8);
-
-            // Got it...  copy the stream into a local string and return it.
-            final StringBuilder builder = new StringBuilder(128);
-            char[] buffer = new char[8192];
-            int len;
-            while ((len = reader.read(buffer)) > 0) {
-                builder.append(buffer, 0, len);
-            }
-            return builder.toString();
-        } catch (IOException e) {
-            Log.w("ClipData", "Failure loading text", e);
-            return null;
-        } finally {
-            closeQuietly(descr);
-            closeQuietly(stream);
-            closeQuietly(reader);
-        }
-    }
-
-    /** A scheme whose URI names content on this device, not a link. */
-    private static boolean isLocal(Uri uri) {
-        final String scheme = uri.getScheme();
-        return SCHEME_CONTENT.equals(scheme)
-                || SCHEME_ANDROID_RESOURCE.equals(scheme)
-                || SCHEME_FILE.equals(scheme);
     }
 
     /** Hands back its own array, without the copy, when the content fills it exactly. */

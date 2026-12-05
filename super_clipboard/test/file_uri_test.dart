@@ -43,8 +43,6 @@ void main() {
     expect(await _decode('https://example.com/notes.txt'), isNull);
   });
 
-  // RFC 8089: localhost is this machine. Outside Windows toFilePath takes no
-  // host at all, so the decoder drops it rather than the URI.
   test('a file URI on localhost decodes to the local path', () async {
     final uri = await _decode('file://localhost/tmp/notes.txt');
 

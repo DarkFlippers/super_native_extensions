@@ -188,11 +188,7 @@ bool _hasFilePath(Uri uri) {
   try {
     uri.toFilePath();
     return true;
-  } on UnsupportedError {
-    return false;
-  } on Exception {
-    // dart:core's FormatException, for the bad escape. Not named: this file
-    // declares a FormatException of its own, which shadows it.
+  } catch (_) {
     return false;
   }
 }
