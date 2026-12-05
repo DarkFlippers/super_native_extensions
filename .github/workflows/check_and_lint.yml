@@ -13,6 +13,11 @@ jobs:
       - uses: actions/checkout@ee0669bd1cc54295c223e0bb666b733df41de1c5 #v2.7.0
       - uses: subosito/flutter-action@cc97e1648fff6ca5cc647fa67f47e70f7895510b # 2.11.0
         with:
+          # The version qUnleashed builds with (its setup-flutter action), so
+          # this checks the code the app ships rather than whatever stable is
+          # this week. Unpinned, a newer stable's deprecations failed analyze
+          # in files nobody had touched.
+          flutter-version: "3.47.1"
           channel: "stable"
       - name: Install Melos
         run: flutter pub global activate melos

@@ -106,7 +106,8 @@ pub fn ns_image_from_image_data(images: Vec<ImageData>) -> Id<NSImage> {
 }
 
 fn is_grayscale(image: &ImageData) -> bool {
-    for pixel in image.data.chunks_exact(4) {
+    let (pixels, _) = image.data.as_chunks::<4>();
+    for pixel in pixels {
         if pixel[0] != pixel[1] || pixel[1] != pixel[2] {
             return false;
         }
