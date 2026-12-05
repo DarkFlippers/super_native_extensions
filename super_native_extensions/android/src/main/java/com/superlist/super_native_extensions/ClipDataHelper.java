@@ -53,8 +53,18 @@ public final class ClipDataHelper {
             Object res = null;
             try {
                 res = _getData(data, index, type, context);
-            } catch (Exception e) {
-                Log.w("ClipData", "getData failed", e);
+            } catch (Throwable e) {
+                // Throwable, not Exception: an Error escaping here kills the
+                // process from this worker thread, and onData below never
+                // answers the handle either. An OutOfMemoryError reading a
+                // large drop is the one seen (QUNLEASHED-48); what was
+                // allocated for the read is unreachable once it unwinds.
+                try {
+                    Log.w("ClipData", "getData failed", e);
+                } catch (Throwable ignored) {
+                    // Out of memory again, most likely. Answering the handle
+                    // below matters more than the log line.
+                }
             }
             onData(handle, res);
         });
@@ -65,16 +75,26 @@ public final class ClipDataHelper {
     public Object _getData(ClipData data, int index, String type, Context context) {
         if (index < data.getItemCount()) {
             ClipData.Item item = data.getItemAt(index);
+            // Text the item carries is answered as it is. Text in the content
+            // its URI names - a dropped .txt or .html file - is read as bytes,
+            // as any other type is: the coercions answer a failed read with ""
+            // or the exception's message, which was then saved as the file,
+            // and they hold the content several times over while reading it.
             switch (type) {
                 case typeTextHtml:
-                    return getHtml(item, context);
+                    if (item.getHtmlText() != null || item.getText() != null) {
+                        return getHtml(item, context);
+                    }
+                    break;
                 case typeTextPlain:
-                    return getText(item, context);
+                    if (item.getText() != null) {
+                        return getText(item, context);
+                    }
+                    break;
                 case typeUriList:
                     return getUri(item, context);
-                default:
-                    return getData(item, type, context);
             }
+            return getData(item, type, context);
         } else {
             return null;
         }
@@ -157,7 +177,19 @@ public final class ClipDataHelper {
         }
         try {
             FileInputStream stream = descriptor.createInputStream();
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            // Sized up front when the provider says how big the content is,
+            // and handed back as it is when the content fills it, so the Java
+            // heap - whose limit is what QUNLEASHED-48 hit, allocating
+            // 256 MiB - holds the content once. Grown by doubling instead, the
+            // old array and one twice its size are held together, and
+            // toByteArray then copies the result: up to about three times the
+            // content at the peak. The native side copies the array once more
+            // on its way to Dart, outside that limit. A file too large even
+            // so ends in the caller's catch, as a failed read.
+            long length = descriptor.getLength();
+            ContentBuffer output = length > 0 && length <= Integer.MAX_VALUE - 8
+                    ? new ContentBuffer((int) length)
+                    : new ContentBuffer(32);
 
             byte[] buffer = new byte[8192];
             int numRead;
@@ -168,7 +200,7 @@ public final class ClipDataHelper {
                 stream.close();
             } catch (IOException ignored) {
             }
-            return output.toByteArray();
+            return output.bytes();
         } catch (IOException e) {
             Log.w("flutter", "Failed loading clip data", e);
             return null;
@@ -254,6 +286,17 @@ public final class ClipDataHelper {
 
         // Shouldn't get here, but just in case...
         return "";
+    }
+
+    /** Hands back its own array, without the copy, when the content fills it exactly. */
+    private static final class ContentBuffer extends ByteArrayOutputStream {
+        ContentBuffer(int size) {
+            super(size);
+        }
+
+        byte[] bytes() {
+            return count == buf.length ? buf : toByteArray();
+        }
     }
 
     static void closeQuietly(@Nullable Closeable closeable) {

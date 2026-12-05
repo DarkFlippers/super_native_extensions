@@ -130,6 +130,13 @@ class DragItemWidgetState extends State<DragItemWidget> {
           () => widget.liftBuilder?.call(context, widget.child));
     }
 
+    // The lift snapshot is awaited, and the widget can leave the tree
+    // meanwhile - QUNLEASHED-49 arrived with the app paused. The drag
+    // builder below reads `context`, which throws once it has.
+    if (!mounted || !snapshotter.mounted) {
+      return null;
+    }
+
     final snapshot = await snapshotter.getSnapshot(location, _keyDrag,
         () => widget.dragBuilder?.call(context, widget.child));
 

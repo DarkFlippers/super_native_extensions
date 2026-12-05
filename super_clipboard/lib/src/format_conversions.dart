@@ -166,12 +166,31 @@ Future<Uri?> fileUriFromString(
     PlatformDataProvider dataProvider, PlatformFormat format) async {
   final uri = await fromSystemUtf8(dataProvider, format);
   if (uri is String) {
-    final res = Uri.tryParse(uri);
-    if (res?.isScheme('file') == true) {
-      return res;
+    var res = Uri.tryParse(uri);
+    if (res != null && res.isScheme('file')) {
+      // RFC 8089 reads "localhost" as this machine, but toFilePath takes only
+      // an empty host outside Windows.
+      if (res.host == 'localhost') res = res.replace(host: '');
+      if (_hasFilePath(res)) return res;
     }
   }
   return null;
+}
+
+/// Whether [uri] converts to a path on this platform.
+///
+/// `toFilePath` throws for a file URI with a query, a fragment, an escaped
+/// slash, a percent-escape that is not UTF-8 or, outside Windows, a host. The
+/// readers of this format call it - getFile's synthesized-file path among
+/// them - inside a read callback, where a throw reaches neither the value
+/// callback nor the error one, and the read never finishes.
+bool _hasFilePath(Uri uri) {
+  try {
+    uri.toFilePath();
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 String fileUriToWindowsPath(Uri uri, PlatformFormat format) =>
