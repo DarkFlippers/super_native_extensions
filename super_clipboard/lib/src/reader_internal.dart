@@ -175,12 +175,26 @@ class ItemDataReader extends ClipboardDataReader {
       if (format.receiverFormats.contains(f)) {
         final (data, progress) = item.getDataForFormat(f);
         data.then((value) {
-          final list = switch (value) {
-            String value => utf8.encode(value),
-            Uint8List value => value,
-            null => Uint8List(0),
-            _ => throw StateError('Unexpected data type: $value'),
-          };
+          final Uint8List list;
+          switch (value) {
+            case String value:
+              list = utf8.encode(value);
+            case Uint8List value:
+              list = value;
+            case null:
+              // No data is a read that failed, not an empty file. On Android
+              // an empty file arrives as an empty array or string, and null
+              // when the content could not be opened or read. Handed on as an
+              // empty file, a drop that failed was saved as a zero-byte copy
+              // of itself.
+              handleError(StateError('No data for $f'));
+              return;
+            default:
+              // Reported rather than thrown: a throw here has no listener,
+              // and neither onFile nor onError would ever be called.
+              handleError(StateError('Unexpected data type: $value'));
+              return;
+          }
           onFile(DataReaderFileValueAdapter(list));
         }, onError: (e) {
           handleError(e);

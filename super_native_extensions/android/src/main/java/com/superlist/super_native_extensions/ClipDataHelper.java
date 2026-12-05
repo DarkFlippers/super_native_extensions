@@ -53,7 +53,12 @@ public final class ClipDataHelper {
             Object res = null;
             try {
                 res = _getData(data, index, type, context);
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // Throwable, not Exception: an Error escaping here kills the
+                // process from this worker thread, and onData below never
+                // answers the handle either. An OutOfMemoryError reading a
+                // large drop is the one seen (QUNLEASHED-48); what was
+                // allocated for the read is unreachable once it unwinds.
                 Log.w("ClipData", "getData failed", e);
             }
             onData(handle, res);
@@ -157,7 +162,17 @@ public final class ClipDataHelper {
         }
         try {
             FileInputStream stream = descriptor.createInputStream();
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            // Sized up front when the provider says how big the content is,
+            // and handed back as it is when the content fills it, so the
+            // content is held once. Grown by doubling instead, the old array
+            // and one twice its size are held together, and toByteArray then
+            // copies the result: up to about three times the content at the
+            // peak. QUNLEASHED-48 died allocating 256 MiB. A file too large
+            // even so ends in the caller's catch, as a failed read.
+            long length = descriptor.getLength();
+            ContentBuffer output = length > 0 && length <= Integer.MAX_VALUE - 8
+                    ? new ContentBuffer((int) length)
+                    : new ContentBuffer(32);
 
             byte[] buffer = new byte[8192];
             int numRead;
@@ -168,7 +183,7 @@ public final class ClipDataHelper {
                 stream.close();
             } catch (IOException ignored) {
             }
-            return output.toByteArray();
+            return output.bytes();
         } catch (IOException e) {
             Log.w("flutter", "Failed loading clip data", e);
             return null;
@@ -230,9 +245,12 @@ public final class ClipDataHelper {
                         }
                         return builder.toString();
                     } catch (IOException e) {
-                        // Something bad has happened.
+                        // A failed read, answered as one. This returned
+                        // e.toString(), as ClipData.Item.coerceToText does,
+                        // and a dropped text file was then saved holding the
+                        // exception's message in place of its content.
                         Log.w("ClipData", "Failure loading text", e);
-                        return e.toString();
+                        return null;
                     }
                 }
             } finally {
@@ -243,17 +261,31 @@ public final class ClipDataHelper {
 
             // If we couldn't open the URI as a stream, use the URI itself as a textual
             // representation (but not for "content", "android.resource" or "file" schemes).
+            // For those, null: their content could not be read. This returned "", as
+            // ClipData.Item.coerceToText does, which made a dropped text file that could
+            // not be opened indistinguishable from an empty one.
             final String scheme = uri.getScheme();
             if (SCHEME_CONTENT.equals(scheme)
                     || SCHEME_ANDROID_RESOURCE.equals(scheme)
                     || SCHEME_FILE.equals(scheme)) {
-                return "";
+                return null;
             }
             return uri.toString();
         }
 
         // Shouldn't get here, but just in case...
         return "";
+    }
+
+    /** Hands back its own array, without the copy, when the content fills it exactly. */
+    private static final class ContentBuffer extends ByteArrayOutputStream {
+        ContentBuffer(int size) {
+            super(size);
+        }
+
+        byte[] bytes() {
+            return count == buf.length ? buf : toByteArray();
+        }
     }
 
     static void closeQuietly(@Nullable Closeable closeable) {

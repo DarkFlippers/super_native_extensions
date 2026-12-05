@@ -167,11 +167,26 @@ Future<Uri?> fileUriFromString(
   final uri = await fromSystemUtf8(dataProvider, format);
   if (uri is String) {
     final res = Uri.tryParse(uri);
-    if (res?.isScheme('file') == true) {
+    if (res != null && res.isScheme('file') && _hasFilePath(res)) {
       return res;
     }
   }
   return null;
+}
+
+/// Whether [uri] converts to a path on this platform.
+///
+/// A file URI with a query or a fragment, or outside Windows one with a host,
+/// does not: `toFilePath` throws for it. Every reader of this format calls
+/// `toFilePath`, often inside a read callback, where a throw reaches neither
+/// the value callback nor the error one and the read never finishes.
+bool _hasFilePath(Uri uri) {
+  try {
+    uri.toFilePath();
+    return true;
+  } on UnsupportedError {
+    return false;
+  }
 }
 
 String fileUriToWindowsPath(Uri uri, PlatformFormat format) =>
