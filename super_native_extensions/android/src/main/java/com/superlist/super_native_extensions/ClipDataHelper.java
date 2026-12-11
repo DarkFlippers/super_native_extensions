@@ -109,20 +109,27 @@ public final class ClipDataHelper {
             res.add(typeTextPlain);
         }
         if (item.getUri() != null) {
-            String[] types = context.getContentResolver().getStreamTypes(item.getUri(), "*/*");
-            if (types != null) {
-                for (String type : types) {
-                    if (!res.contains(type)) {
+            try {
+                String[] types = context.getContentResolver().getStreamTypes(item.getUri(), "*/*");
+                if (types != null) {
+                    for (String type : types) {
+                        if (!res.contains(type)) {
+                            res.add(type);
+                        }
+                    }
+                } else {
+                    String type = context.getContentResolver().getType(item.getUri());
+                    if (type != null) {
                         res.add(type);
+                    } else {
+                        res.add(typeUriList);
                     }
                 }
-            } else {
-                String type = context.getContentResolver().getType(item.getUri());
-                if (type != null) {
-                    res.add(type);
-                } else {
-                    res.add(typeUriList);
-                }
+            } catch (Exception e) {
+                // Prevent a full app crash. The item then offers only the
+                // formats read above - none, for a dropped file - so it reaches
+                // Dart as unreadable; this line is what says why.
+                Log.w("ClipData", "getFormats failed", e);
             }
         }
         return res.toArray(new String[0]);
