@@ -126,7 +126,10 @@ public final class ClipDataHelper {
                     }
                 }
             } catch (Exception e) {
-                // Prevent a full app crash.
+                // Prevent a full app crash. The item then offers only the
+                // formats read above - none, for a dropped file - so it reaches
+                // Dart as unreadable; this line is what says why.
+                Log.w("ClipData", "getFormats failed", e);
             }
         }
         return res.toArray(new String[0]);
